@@ -2,20 +2,24 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 	"time"
 )
 
+const dbPath = "filebox.json"
+
 type fileEntry struct {
 	Name      string    `json:"name"`
 	Size      int       `json:"size"`
 	CreatedAt time.Time `json:"created_at"`
-	data      []byte
+	Data      []byte    `json:"data"`
 }
 
 var (
@@ -24,6 +28,10 @@ var (
 )
 
 func main() {
+	if err := loadDB(); err != nil {
+		log.Fatal("load:", err)
+	}
+
 	http.HandleFunc("/ping", ping)
 	http.HandleFunc("/files", filesIndex)
 	http.HandleFunc("/files/", fileByName)
@@ -31,6 +39,27 @@ func main() {
 	addr := ":8080"
 	log.Println("listening on", addr)
 	log.Fatal(http.ListenAndServe(addr, nil))
+}
+
+func loadDB() error {
+	f, err := os.Open(dbPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	return json.NewDecoder(f).Decode(&store)
+}
+
+func saveDB() error {
+	f, err := os.Create(dbPath)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	return json.NewEncoder(f).Encode(store)
 }
 
 func ping(w http.ResponseWriter, r *http.Request) {
@@ -43,7 +72,9 @@ func filesIndex(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		out := make([]fileEntry, 0, len(store))
 		for _, f := range store {
-			out = append(out, *f)
+			cp := *f
+			cp.Data = nil
+			out = append(out, cp)
 		}
 		mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
@@ -77,15 +108,22 @@ func uploadFile(w http.ResponseWriter, r *http.Request) {
 		Name:      hdr.Filename,
 		Size:      len(data),
 		CreatedAt: time.Now(),
-		data:      data,
+		Data:      data,
 	}
 
 	mu.Lock()
 	store[entry.Name] = entry
+	err = saveDB()
 	mu.Unlock()
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
 
 	w.WriteHeader(http.StatusCreated)
-	json.NewEncoder(w).Encode(entry)
+	cp := *entry
+	cp.Data = nil
+	json.NewEncoder(w).Encode(cp)
 }
 
 func fileByName(w http.ResponseWriter, r *http.Request) {
@@ -105,14 +143,22 @@ func fileByName(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, entry.Name))
-		w.Write(entry.data)
+		w.Write(entry.Data)
 	case http.MethodDelete:
 		mu.Lock()
 		_, ok := store[name]
 		delete(store, name)
+		var err error
+		if ok {
+			err = saveDB()
+		}
 		mu.Unlock()
 		if !ok {
 			http.NotFound(w, r)
+			return
+		}
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)

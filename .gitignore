@@ -4,3 +4,6 @@
 
 filebox.exe
 filebox
+
+filebox.json
+*.db
