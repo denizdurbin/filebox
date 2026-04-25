@@ -1,0 +1,144 @@
+package main
+
+import (
+	"bytes"
+	"crypto/rand"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+func newTestPager(t *testing.T) *pager {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "test.db")
+	p, err := openPager(path)
+	if err != nil {
+		t.Fatalf("openPager: %v", err)
+	}
+	t.Cleanup(func() { p.Close() })
+	return p
+}
+
+func TestSuperblockRoundtrip(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "test.db")
+	p, err := openPager(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.sb.pageCount != 1 {
+		t.Fatalf("pageCount=%d", p.sb.pageCount)
+	}
+	if err := p.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	p2, err := openPager(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p2.Close()
+	if p2.sb.pageCount != 1 || p2.sb.nextID != 1 {
+		t.Fatalf("got %+v", p2.sb)
+	}
+}
+
+func TestDataChainRoundtrip(t *testing.T) {
+	p := newTestPager(t)
+
+	for _, n := range []int{0, 1, 100, dataPayloadMax, dataPayloadMax + 1, 5 * dataPayloadMax, 50_000} {
+		buf := make([]byte, n)
+		if _, err := rand.Read(buf); err != nil {
+			t.Fatal(err)
+		}
+		first, err := p.writeDataChain(buf)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out bytes.Buffer
+		if err := p.readDataChain(first, &out); err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(buf, out.Bytes()) {
+			t.Fatalf("size %d: roundtrip mismatch", n)
+		}
+	}
+}
+
+func TestMetaCRUD(t *testing.T) {
+	p := newTestPager(t)
+
+	for i := 0; i < 60; i++ {
+		err := p.addRecord(metaRecord{
+			id:    uint64(i + 1),
+			size:  uint64(i),
+			ctime: time.Now().Unix(),
+			name:  "file_" + string(rune('a'+i%26)) + string(rune('0'+i/10)),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	recs, err := p.listRecords()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recs) != 60 {
+		t.Fatalf("got %d records", len(recs))
+	}
+
+	rec, loc, ok, err := p.findRecordByName("file_a0")
+	if err != nil || !ok {
+		t.Fatalf("find: ok=%v err=%v", ok, err)
+	}
+	if rec.id != 1 {
+		t.Fatalf("got id %d", rec.id)
+	}
+	if err := p.removeRecord(loc); err != nil {
+		t.Fatal(err)
+	}
+
+	_, _, ok, _ = p.findRecordByName("file_a0")
+	if ok {
+		t.Fatal("removed record still found")
+	}
+
+	recs, _ = p.listRecords()
+	if len(recs) != 59 {
+		t.Fatalf("after remove got %d", len(recs))
+	}
+}
+
+func TestPersistAcrossReopen(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "test.db")
+	p, err := openPager(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := p.writeDataChain([]byte("bonjour"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.addRecord(metaRecord{id: 42, size: 7, name: "hi.txt", firstDataPage: first}); err != nil {
+		t.Fatal(err)
+	}
+	p.Close()
+
+	p2, err := openPager(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p2.Close()
+	rec, _, ok, _ := p2.findRecordByName("hi.txt")
+	if !ok || rec.id != 42 {
+		t.Fatalf("rec=%+v ok=%v", rec, ok)
+	}
+	var out bytes.Buffer
+	p2.readDataChain(rec.firstDataPage, &out)
+	if out.String() != "bonjour" {
+		t.Fatalf("got %q", out.String())
+	}
+	_ = os.Remove(path)
+}
