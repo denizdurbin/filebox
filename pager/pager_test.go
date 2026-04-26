@@ -1,20 +1,19 @@
-package main
+package pager
 
 import (
 	"bytes"
 	"crypto/rand"
-	"os"
 	"path/filepath"
 	"testing"
 	"time"
 )
 
-func newTestPager(t *testing.T) *pager {
+func newTestPager(t *testing.T) *Pager {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "test.db")
-	p, err := openPager(path)
+	p, err := Open(path)
 	if err != nil {
-		t.Fatalf("openPager: %v", err)
+		t.Fatalf("Open: %v", err)
 	}
 	t.Cleanup(func() { p.Close() })
 	return p
@@ -23,7 +22,7 @@ func newTestPager(t *testing.T) *pager {
 func TestSuperblockRoundtrip(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "test.db")
-	p, err := openPager(path)
+	p, err := Open(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -34,7 +33,7 @@ func TestSuperblockRoundtrip(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	p2, err := openPager(path)
+	p2, err := Open(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -47,17 +46,17 @@ func TestSuperblockRoundtrip(t *testing.T) {
 func TestDataChainRoundtrip(t *testing.T) {
 	p := newTestPager(t)
 
-	for _, n := range []int{0, 1, 100, dataPayloadMax, dataPayloadMax + 1, 5 * dataPayloadMax, 50_000} {
+	for _, n := range []int{0, 1, 100, DataPayloadMax, DataPayloadMax + 1, 5 * DataPayloadMax, 50_000} {
 		buf := make([]byte, n)
 		if _, err := rand.Read(buf); err != nil {
 			t.Fatal(err)
 		}
-		first, err := p.writeDataChain(buf)
+		first, err := p.WriteData(buf)
 		if err != nil {
 			t.Fatal(err)
 		}
 		var out bytes.Buffer
-		if err := p.readDataChain(first, &out); err != nil {
+		if err := p.ReadData(first, &out); err != nil {
 			t.Fatal(err)
 		}
 		if !bytes.Equal(buf, out.Bytes()) {
@@ -70,17 +69,17 @@ func TestMetaCRUD(t *testing.T) {
 	p := newTestPager(t)
 
 	for i := 0; i < 60; i++ {
-		err := p.addRecord(metaRecord{
-			id:    uint64(i + 1),
-			size:  uint64(i),
-			ctime: time.Now().Unix(),
-			name:  "file_" + string(rune('a'+i%26)) + string(rune('0'+i/10)),
+		err := p.AddRecord(Record{
+			ID:    uint64(i + 1),
+			Size:  uint64(i),
+			Ctime: time.Now().Unix(),
+			Name:  "file_" + string(rune('a'+i%26)) + string(rune('0'+i/10)),
 		})
 		if err != nil {
 			t.Fatal(err)
 		}
 	}
-	recs, err := p.listRecords()
+	recs, err := p.ListRecords()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -88,23 +87,23 @@ func TestMetaCRUD(t *testing.T) {
 		t.Fatalf("got %d records", len(recs))
 	}
 
-	rec, loc, ok, err := p.findRecordByName("file_a0")
+	rec, loc, ok, err := p.FindByName("file_a0")
 	if err != nil || !ok {
 		t.Fatalf("find: ok=%v err=%v", ok, err)
 	}
-	if rec.id != 1 {
-		t.Fatalf("got id %d", rec.id)
+	if rec.ID != 1 {
+		t.Fatalf("got id %d", rec.ID)
 	}
-	if err := p.removeRecord(loc); err != nil {
+	if err := p.RemoveRecord(loc); err != nil {
 		t.Fatal(err)
 	}
 
-	_, _, ok, _ = p.findRecordByName("file_a0")
+	_, _, ok, _ = p.FindByName("file_a0")
 	if ok {
 		t.Fatal("removed record still found")
 	}
 
-	recs, _ = p.listRecords()
+	recs, _ = p.ListRecords()
 	if len(recs) != 59 {
 		t.Fatalf("after remove got %d", len(recs))
 	}
@@ -134,20 +133,20 @@ func TestFreeListReuse(t *testing.T) {
 
 func TestDeleteReusesDataPages(t *testing.T) {
 	p := newTestPager(t)
-	bigData := make([]byte, 5*dataPayloadMax)
+	bigData := make([]byte, 5*DataPayloadMax)
 	if _, err := rand.Read(bigData); err != nil {
 		t.Fatal(err)
 	}
 
-	first, err := p.writeDataChain(bigData)
+	first, err := p.WriteData(bigData)
 	if err != nil {
 		t.Fatal(err)
 	}
 	beforeFree := p.sb.pageCount
-	if err := p.freeDataChain(first); err != nil {
+	if err := p.FreeData(first); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := p.writeDataChain(bigData); err != nil {
+	if _, err := p.WriteData(bigData); err != nil {
 		t.Fatal(err)
 	}
 	if p.sb.pageCount != beforeFree {
@@ -158,32 +157,31 @@ func TestDeleteReusesDataPages(t *testing.T) {
 func TestPersistAcrossReopen(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "test.db")
-	p, err := openPager(path)
+	p, err := Open(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	first, err := p.writeDataChain([]byte("bonjour"))
+	first, err := p.WriteData([]byte("bonjour"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := p.addRecord(metaRecord{id: 42, size: 7, name: "hi.txt", firstDataPage: first}); err != nil {
+	if err := p.AddRecord(Record{ID: 42, Size: 7, Name: "hi.txt", FirstDataPage: first}); err != nil {
 		t.Fatal(err)
 	}
 	p.Close()
 
-	p2, err := openPager(path)
+	p2, err := Open(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer p2.Close()
-	rec, _, ok, _ := p2.findRecordByName("hi.txt")
-	if !ok || rec.id != 42 {
+	rec, _, ok, _ := p2.FindByName("hi.txt")
+	if !ok || rec.ID != 42 {
 		t.Fatalf("rec=%+v ok=%v", rec, ok)
 	}
 	var out bytes.Buffer
-	p2.readDataChain(rec.firstDataPage, &out)
+	p2.ReadData(rec.FirstDataPage, &out)
 	if out.String() != "bonjour" {
 		t.Fatalf("got %q", out.String())
 	}
-	_ = os.Remove(path)
 }

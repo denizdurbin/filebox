@@ -1,4 +1,4 @@
-package main
+package pager
 
 import (
 	"encoding/binary"
@@ -9,12 +9,11 @@ import (
 )
 
 const (
-	pageSize = 4096
+	PageSize = 4096
 	magic    = "GODB"
 	version  = 1
 )
 
-// page 0 = superblock.
 type superblock struct {
 	pageCount uint32
 	freeHead  uint32
@@ -22,17 +21,17 @@ type superblock struct {
 	nextID    uint64
 }
 
-type pager struct {
+type Pager struct {
 	f  *os.File
 	sb superblock
 }
 
-func openPager(path string) (*pager, error) {
+func Open(path string) (*Pager, error) {
 	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0644)
 	if err != nil {
 		return nil, err
 	}
-	p := &pager{f: f}
+	p := &Pager{f: f}
 
 	info, err := f.Stat()
 	if err != nil {
@@ -40,7 +39,6 @@ func openPager(path string) (*pager, error) {
 		return nil, err
 	}
 	if info.Size() == 0 {
-		// fresh file: superblock occupies page 0
 		p.sb = superblock{pageCount: 1, nextID: 1}
 		if err := p.writeSuperblock(); err != nil {
 			f.Close()
@@ -55,12 +53,19 @@ func openPager(path string) (*pager, error) {
 	return p, nil
 }
 
-func (p *pager) Close() error {
+func (p *Pager) Close() error {
 	return p.f.Close()
 }
 
-func (p *pager) writeSuperblock() error {
-	var buf [pageSize]byte
+func (p *Pager) NextID() uint64 { return p.sb.nextID }
+
+func (p *Pager) AdvanceID() error {
+	p.sb.nextID++
+	return p.writeSuperblock()
+}
+
+func (p *Pager) writeSuperblock() error {
+	var buf [PageSize]byte
 	copy(buf[0:4], magic)
 	binary.LittleEndian.PutUint32(buf[4:8], version)
 	binary.LittleEndian.PutUint32(buf[8:12], p.sb.pageCount)
@@ -71,8 +76,8 @@ func (p *pager) writeSuperblock() error {
 	return err
 }
 
-func (p *pager) readSuperblock() error {
-	var buf [pageSize]byte
+func (p *Pager) readSuperblock() error {
+	var buf [PageSize]byte
 	if _, err := p.f.ReadAt(buf[:], 0); err != nil && !errors.Is(err, io.EOF) {
 		return err
 	}
@@ -89,27 +94,26 @@ func (p *pager) readSuperblock() error {
 	return nil
 }
 
-func (p *pager) readPage(id uint32, buf []byte) error {
-	if len(buf) != pageSize {
-		return fmt.Errorf("buf must be %d bytes", pageSize)
+func (p *Pager) readPage(id uint32, buf []byte) error {
+	if len(buf) != PageSize {
+		return fmt.Errorf("buf must be %d bytes", PageSize)
 	}
-	_, err := p.f.ReadAt(buf, int64(id)*pageSize)
+	_, err := p.f.ReadAt(buf, int64(id)*PageSize)
 	return err
 }
 
-func (p *pager) writePage(id uint32, buf []byte) error {
-	if len(buf) != pageSize {
-		return fmt.Errorf("buf must be %d bytes", pageSize)
+func (p *Pager) writePage(id uint32, buf []byte) error {
+	if len(buf) != PageSize {
+		return fmt.Errorf("buf must be %d bytes", PageSize)
 	}
-	_, err := p.f.WriteAt(buf, int64(id)*pageSize)
+	_, err := p.f.WriteAt(buf, int64(id)*PageSize)
 	return err
 }
 
-// free pages are linked through bytes [0:4] = next.
-func (p *pager) allocate() (uint32, error) {
+func (p *Pager) allocate() (uint32, error) {
 	if p.sb.freeHead != 0 {
 		head := p.sb.freeHead
-		var page [pageSize]byte
+		var page [PageSize]byte
 		if err := p.readPage(head, page[:]); err != nil {
 			return 0, err
 		}
@@ -117,7 +121,7 @@ func (p *pager) allocate() (uint32, error) {
 		if err := p.writeSuperblock(); err != nil {
 			return 0, err
 		}
-		var zero [pageSize]byte
+		var zero [PageSize]byte
 		if err := p.writePage(head, zero[:]); err != nil {
 			return 0, err
 		}
@@ -128,15 +132,15 @@ func (p *pager) allocate() (uint32, error) {
 	if err := p.writeSuperblock(); err != nil {
 		return 0, err
 	}
-	var zero [pageSize]byte
+	var zero [PageSize]byte
 	if err := p.writePage(id, zero[:]); err != nil {
 		return 0, err
 	}
 	return id, nil
 }
 
-func (p *pager) freePage(id uint32) error {
-	var page [pageSize]byte
+func (p *Pager) freePage(id uint32) error {
+	var page [PageSize]byte
 	binary.LittleEndian.PutUint32(page[0:4], p.sb.freeHead)
 	if err := p.writePage(id, page[:]); err != nil {
 		return err
@@ -151,10 +155,10 @@ func (p *pager) freePage(id uint32) error {
 //   [6:]    payload
 const (
 	dataHeaderSize = 6
-	dataPayloadMax = pageSize - dataHeaderSize
+	DataPayloadMax = PageSize - dataHeaderSize
 )
 
-func (p *pager) writeDataChain(data []byte) (uint32, error) {
+func (p *Pager) WriteData(data []byte) (uint32, error) {
 	if len(data) == 0 {
 		return 0, nil
 	}
@@ -164,12 +168,12 @@ func (p *pager) writeDataChain(data []byte) (uint32, error) {
 	}
 	cur := first
 	off := 0
-	var page [pageSize]byte
+	var page [PageSize]byte
 	for {
 		clear(page[:])
 		n := len(data) - off
-		if n > dataPayloadMax {
-			n = dataPayloadMax
+		if n > DataPayloadMax {
+			n = DataPayloadMax
 		}
 		copy(page[dataHeaderSize:], data[off:off+n])
 		binary.LittleEndian.PutUint16(page[4:6], uint16(n))
@@ -193,28 +197,12 @@ func (p *pager) writeDataChain(data []byte) (uint32, error) {
 	}
 }
 
-func (p *pager) freeDataChain(first uint32) error {
-	cur := first
-	var page [pageSize]byte
-	for cur != 0 {
-		if err := p.readPage(cur, page[:]); err != nil {
-			return err
-		}
-		next := binary.LittleEndian.Uint32(page[0:4])
-		if err := p.freePage(cur); err != nil {
-			return err
-		}
-		cur = next
-	}
-	return nil
-}
-
-func (p *pager) readDataChain(first uint32, w io.Writer) error {
+func (p *Pager) ReadData(first uint32, w io.Writer) error {
 	if first == 0 {
 		return nil
 	}
 	cur := first
-	var page [pageSize]byte
+	var page [PageSize]byte
 	for cur != 0 {
 		if err := p.readPage(cur, page[:]); err != nil {
 			return err
@@ -222,6 +210,22 @@ func (p *pager) readDataChain(first uint32, w io.Writer) error {
 		next := binary.LittleEndian.Uint32(page[0:4])
 		used := binary.LittleEndian.Uint16(page[4:6])
 		if _, err := w.Write(page[dataHeaderSize : dataHeaderSize+int(used)]); err != nil {
+			return err
+		}
+		cur = next
+	}
+	return nil
+}
+
+func (p *Pager) FreeData(first uint32) error {
+	cur := first
+	var page [PageSize]byte
+	for cur != 0 {
+		if err := p.readPage(cur, page[:]); err != nil {
+			return err
+		}
+		next := binary.LittleEndian.Uint32(page[0:4])
+		if err := p.freePage(cur); err != nil {
 			return err
 		}
 		cur = next
