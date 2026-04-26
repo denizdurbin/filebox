@@ -154,6 +154,28 @@ func TestDeleteReusesDataPages(t *testing.T) {
 	}
 }
 
+func TestWriteStream(t *testing.T) {
+	p := newTestPager(t)
+	src := make([]byte, 4*DataPayloadMax+123)
+	if _, err := rand.Read(src); err != nil {
+		t.Fatal(err)
+	}
+	first, total, err := p.WriteStream(bytes.NewReader(src))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if total != uint64(len(src)) {
+		t.Fatalf("total=%d want %d", total, len(src))
+	}
+	var out bytes.Buffer
+	if err := p.ReadData(first, &out); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(src, out.Bytes()) {
+		t.Fatal("stream roundtrip mismatch")
+	}
+}
+
 func TestPersistAcrossReopen(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "test.db")

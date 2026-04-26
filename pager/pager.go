@@ -158,6 +158,50 @@ const (
 	DataPayloadMax = PageSize - dataHeaderSize
 )
 
+func (p *Pager) writePageNext(id, next uint32) error {
+	var b [4]byte
+	binary.LittleEndian.PutUint32(b[:], next)
+	_, err := p.f.WriteAt(b[:], int64(id)*PageSize)
+	return err
+}
+
+func (p *Pager) WriteStream(r io.Reader) (first uint32, total uint64, err error) {
+	buf := make([]byte, DataPayloadMax)
+	var prev uint32
+	for {
+		n, rerr := io.ReadFull(r, buf)
+		if n == 0 {
+			if rerr == nil || errors.Is(rerr, io.EOF) || errors.Is(rerr, io.ErrUnexpectedEOF) {
+				return first, total, nil
+			}
+			return 0, 0, rerr
+		}
+		cur, aerr := p.allocate()
+		if aerr != nil {
+			return 0, 0, aerr
+		}
+		var page [PageSize]byte
+		binary.LittleEndian.PutUint16(page[4:6], uint16(n))
+		copy(page[dataHeaderSize:], buf[:n])
+		if werr := p.writePage(cur, page[:]); werr != nil {
+			return 0, 0, werr
+		}
+		if first == 0 {
+			first = cur
+		} else if err := p.writePageNext(prev, cur); err != nil {
+			return 0, 0, err
+		}
+		prev = cur
+		total += uint64(n)
+		if errors.Is(rerr, io.EOF) || errors.Is(rerr, io.ErrUnexpectedEOF) {
+			return first, total, nil
+		}
+		if rerr != nil {
+			return 0, 0, rerr
+		}
+	}
+}
+
 func (p *Pager) WriteData(data []byte) (uint32, error) {
 	if len(data) == 0 {
 		return 0, nil

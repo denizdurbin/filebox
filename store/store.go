@@ -39,7 +39,7 @@ func (s *Store) Close() error {
 	return s.p.Close()
 }
 
-func (s *Store) Put(name string, data []byte) (FileInfo, error) {
+func (s *Store) Put(name string, r io.Reader) (FileInfo, error) {
 	if name == "" || len(name) > pager.MaxNameLen {
 		return FileInfo{}, ErrBadName
 	}
@@ -52,13 +52,13 @@ func (s *Store) Put(name string, data []byte) (FileInfo, error) {
 		return FileInfo{}, ErrExists
 	}
 
-	first, err := s.p.WriteData(data)
+	first, total, err := s.p.WriteStream(r)
 	if err != nil {
 		return FileInfo{}, err
 	}
 	rec := pager.Record{
 		ID:            s.p.NextID(),
-		Size:          uint64(len(data)),
+		Size:          total,
 		Ctime:         time.Now().Unix(),
 		FirstDataPage: first,
 		Name:          name,

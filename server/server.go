@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log"
 	"net/http"
 	"strings"
@@ -50,24 +49,23 @@ func (s *Server) filesIndex(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
-	if err := r.ParseMultipartForm(32 << 20); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-	f, hdr, err := r.FormFile("file")
+	mr, err := r.MultipartReader()
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	defer f.Close()
-
-	data, err := io.ReadAll(f)
+	part, err := mr.NextPart()
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	defer part.Close()
+	if part.FormName() != "file" {
+		http.Error(w, "first part must be 'file'", http.StatusBadRequest)
 		return
 	}
 
-	info, err := s.st.Put(hdr.Filename, data)
+	info, err := s.st.Put(part.FileName(), part)
 	switch {
 	case errors.Is(err, store.ErrBadName):
 		http.Error(w, "bad filename", http.StatusBadRequest)
