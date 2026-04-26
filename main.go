@@ -165,7 +165,7 @@ func fileByName(w http.ResponseWriter, r *http.Request) {
 		}
 	case http.MethodDelete:
 		mu.Lock()
-		_, loc, ok, err := pgr.findRecordByName(name)
+		rec, loc, ok, err := pgr.findRecordByName(name)
 		if err != nil {
 			mu.Unlock()
 			http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -176,13 +176,17 @@ func fileByName(w http.ResponseWriter, r *http.Request) {
 			http.NotFound(w, r)
 			return
 		}
+		if err := pgr.freeDataChain(rec.firstDataPage); err != nil {
+			mu.Unlock()
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
 		err = pgr.removeRecord(loc)
 		mu.Unlock()
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-		// TODO: appeler freePage sur la chaine de data pages
 		w.WriteHeader(http.StatusNoContent)
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)

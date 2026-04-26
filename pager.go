@@ -193,6 +193,22 @@ func (p *pager) writeDataChain(data []byte) (uint32, error) {
 	}
 }
 
+func (p *pager) freeDataChain(first uint32) error {
+	cur := first
+	var page [pageSize]byte
+	for cur != 0 {
+		if err := p.readPage(cur, page[:]); err != nil {
+			return err
+		}
+		next := binary.LittleEndian.Uint32(page[0:4])
+		if err := p.freePage(cur); err != nil {
+			return err
+		}
+		cur = next
+	}
+	return nil
+}
+
 func (p *pager) readDataChain(first uint32, w io.Writer) error {
 	if first == 0 {
 		return nil

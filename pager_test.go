@@ -132,6 +132,29 @@ func TestFreeListReuse(t *testing.T) {
 	}
 }
 
+func TestDeleteReusesDataPages(t *testing.T) {
+	p := newTestPager(t)
+	bigData := make([]byte, 5*dataPayloadMax)
+	if _, err := rand.Read(bigData); err != nil {
+		t.Fatal(err)
+	}
+
+	first, err := p.writeDataChain(bigData)
+	if err != nil {
+		t.Fatal(err)
+	}
+	beforeFree := p.sb.pageCount
+	if err := p.freeDataChain(first); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.writeDataChain(bigData); err != nil {
+		t.Fatal(err)
+	}
+	if p.sb.pageCount != beforeFree {
+		t.Fatalf("pageCount grew from %d to %d after free+rewrite", beforeFree, p.sb.pageCount)
+	}
+}
+
 func TestPersistAcrossReopen(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "test.db")
