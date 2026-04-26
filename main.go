@@ -2,35 +2,45 @@ package main
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"log"
 	"net/http"
-	"os"
 	"strings"
 	"sync"
 	"time"
 )
 
-const dbPath = "filebox.json"
+const dbPath = "filebox.db"
 
-type fileEntry struct {
+type fileInfo struct {
+	ID        uint64    `json:"id"`
 	Name      string    `json:"name"`
-	Size      int       `json:"size"`
+	Size      uint64    `json:"size"`
 	CreatedAt time.Time `json:"created_at"`
-	Data      []byte    `json:"data"`
+}
+
+func recordToInfo(r metaRecord) fileInfo {
+	return fileInfo{
+		ID:        r.id,
+		Name:      r.name,
+		Size:      r.size,
+		CreatedAt: time.Unix(r.ctime, 0),
+	}
 }
 
 var (
-	mu    sync.Mutex
-	store = map[string]*fileEntry{}
+	mu  sync.Mutex
+	pgr *pager
 )
 
 func main() {
-	if err := loadDB(); err != nil {
-		log.Fatal("load:", err)
+	p, err := openPager(dbPath)
+	if err != nil {
+		log.Fatal("openPager: ", err)
 	}
+	defer p.Close()
+	pgr = p
 
 	http.HandleFunc("/ping", ping)
 	http.HandleFunc("/files", filesIndex)
@@ -41,27 +51,6 @@ func main() {
 	log.Fatal(http.ListenAndServe(addr, nil))
 }
 
-func loadDB() error {
-	f, err := os.Open(dbPath)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	return json.NewDecoder(f).Decode(&store)
-}
-
-func saveDB() error {
-	f, err := os.Create(dbPath)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	return json.NewEncoder(f).Encode(store)
-}
-
 func ping(w http.ResponseWriter, r *http.Request) {
 	fmt.Fprintln(w, "pong")
 }
@@ -70,13 +59,16 @@ func filesIndex(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
 		mu.Lock()
-		out := make([]fileEntry, 0, len(store))
-		for _, f := range store {
-			cp := *f
-			cp.Data = nil
-			out = append(out, cp)
-		}
+		recs, err := pgr.listRecords()
 		mu.Unlock()
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		out := make([]fileInfo, 0, len(recs))
+		for _, rec := range recs {
+			out = append(out, recordToInfo(rec))
+		}
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(out)
 	case http.MethodPost:
@@ -98,32 +90,52 @@ func uploadFile(w http.ResponseWriter, r *http.Request) {
 	}
 	defer f.Close()
 
+	if len(hdr.Filename) == 0 || len(hdr.Filename) > maxNameLen {
+		http.Error(w, "bad filename", http.StatusBadRequest)
+		return
+	}
+
 	data, err := io.ReadAll(f)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
 
-	entry := &fileEntry{
-		Name:      hdr.Filename,
-		Size:      len(data),
-		CreatedAt: time.Now(),
-		Data:      data,
+	mu.Lock()
+	defer mu.Unlock()
+
+	if _, _, exists, err := pgr.findRecordByName(hdr.Filename); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	} else if exists {
+		http.Error(w, "file already exists", http.StatusConflict)
+		return
 	}
 
-	mu.Lock()
-	store[entry.Name] = entry
-	err = saveDB()
-	mu.Unlock()
+	first, err := pgr.writeDataChain(data)
 	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	rec := metaRecord{
+		id:            pgr.sb.nextID,
+		size:          uint64(len(data)),
+		ctime:         time.Now().Unix(),
+		firstDataPage: first,
+		name:          hdr.Filename,
+	}
+	pgr.sb.nextID++
+	if err := pgr.writeSuperblock(); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	if err := pgr.addRecord(rec); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
 
 	w.WriteHeader(http.StatusCreated)
-	cp := *entry
-	cp.Data = nil
-	json.NewEncoder(w).Encode(cp)
+	json.NewEncoder(w).Encode(recordToInfo(rec))
 }
 
 func fileByName(w http.ResponseWriter, r *http.Request) {
@@ -136,31 +148,41 @@ func fileByName(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
 		mu.Lock()
-		entry, ok := store[name]
-		mu.Unlock()
-		if !ok {
-			http.NotFound(w, r)
-			return
-		}
-		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, entry.Name))
-		w.Write(entry.Data)
-	case http.MethodDelete:
-		mu.Lock()
-		_, ok := store[name]
-		delete(store, name)
-		var err error
-		if ok {
-			err = saveDB()
-		}
-		mu.Unlock()
-		if !ok {
-			http.NotFound(w, r)
-			return
-		}
+		defer mu.Unlock()
+		rec, _, ok, err := pgr.findRecordByName(name)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, rec.name))
+		w.Header().Set("Content-Length", fmt.Sprintf("%d", rec.size))
+		if err := pgr.readDataChain(rec.firstDataPage, w); err != nil {
+			log.Println("readDataChain:", err)
+		}
+	case http.MethodDelete:
+		mu.Lock()
+		_, loc, ok, err := pgr.findRecordByName(name)
+		if err != nil {
+			mu.Unlock()
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		if !ok {
+			mu.Unlock()
+			http.NotFound(w, r)
+			return
+		}
+		err = pgr.removeRecord(loc)
+		mu.Unlock()
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		// TODO: les data pages ne sont pas liberees -> free list a faire
 		w.WriteHeader(http.StatusNoContent)
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
