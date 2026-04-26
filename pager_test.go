@@ -110,6 +110,28 @@ func TestMetaCRUD(t *testing.T) {
 	}
 }
 
+func TestFreeListReuse(t *testing.T) {
+	p := newTestPager(t)
+	a, err := p.allocate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := p.allocate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.freePage(b); err != nil {
+		t.Fatal(err)
+	}
+	c, err := p.allocate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c != b {
+		t.Fatalf("expected reuse of %d, got %d (a=%d)", b, c, a)
+	}
+}
+
 func TestPersistAcrossReopen(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "test.db")

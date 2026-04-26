@@ -182,7 +182,7 @@ func fileByName(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-		// TODO: les data pages ne sont pas liberees -> free list a faire
+		// TODO: appeler freePage sur la chaine de data pages
 		w.WriteHeader(http.StatusNoContent)
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)

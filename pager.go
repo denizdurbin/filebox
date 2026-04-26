@@ -105,8 +105,24 @@ func (p *pager) writePage(id uint32, buf []byte) error {
 	return err
 }
 
-// allocate appends a fresh zeroed page. free list comes later.
+// free pages are linked through bytes [0:4] = next.
 func (p *pager) allocate() (uint32, error) {
+	if p.sb.freeHead != 0 {
+		head := p.sb.freeHead
+		var page [pageSize]byte
+		if err := p.readPage(head, page[:]); err != nil {
+			return 0, err
+		}
+		p.sb.freeHead = binary.LittleEndian.Uint32(page[0:4])
+		if err := p.writeSuperblock(); err != nil {
+			return 0, err
+		}
+		var zero [pageSize]byte
+		if err := p.writePage(head, zero[:]); err != nil {
+			return 0, err
+		}
+		return head, nil
+	}
 	id := p.sb.pageCount
 	p.sb.pageCount++
 	if err := p.writeSuperblock(); err != nil {
@@ -117,6 +133,16 @@ func (p *pager) allocate() (uint32, error) {
 		return 0, err
 	}
 	return id, nil
+}
+
+func (p *pager) freePage(id uint32) error {
+	var page [pageSize]byte
+	binary.LittleEndian.PutUint32(page[0:4], p.sb.freeHead)
+	if err := p.writePage(id, page[:]); err != nil {
+		return err
+	}
+	p.sb.freeHead = id
+	return p.writeSuperblock()
 }
 
 // data page layout:
