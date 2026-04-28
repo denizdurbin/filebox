@@ -214,7 +214,9 @@ func (p *Pager) WriteData(data []byte) (uint32, error) {
 	off := 0
 	var page [PageSize]byte
 	for {
-		clear(page[:])
+		for i := range page {
+			page[i] = 0
+		}
 		n := len(data) - off
 		if n > DataPayloadMax {
 			n = DataPayloadMax
