@@ -7,3 +7,5 @@ filebox
 
 filebox.json
 *.db
+
+web/node_modules/
