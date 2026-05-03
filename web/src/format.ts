@@ -5,6 +5,11 @@ export function humanBytes(n: number): string {
   return `${(n / 1073741824).toFixed(2)} GB`
 }
 
+export function errorMessage(e: unknown): string {
+  if (e instanceof Error) return e.message
+  return String(e)
+}
+
 export function formatDate(iso: string): string {
   const d = new Date(iso)
   if (isNaN(d.getTime())) return iso

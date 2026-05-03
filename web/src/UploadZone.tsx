@@ -1,5 +1,6 @@
 import { useState, type DragEvent } from 'react'
 import { uploadFile } from './api'
+import { errorMessage } from './format'
 
 type Job = {
   id: string
@@ -50,7 +51,7 @@ export default function UploadZone({ onComplete }: Props) {
           )
         },
         (err: unknown) => {
-          update(id, { status: 'error', error: String(err) })
+          update(id, { status: 'error', error: errorMessage(err) })
         },
       )
     })

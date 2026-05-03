@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { deleteFile, listFiles, type FileInfo } from './api'
 import FileList from './FileList'
 import UploadZone from './UploadZone'
+import { errorMessage } from './format'
 
 export default function App() {
   const [files, setFiles] = useState<FileInfo[] | null>(null)
@@ -14,7 +15,7 @@ export default function App() {
       setFiles(list)
       setError(null)
     } catch (e) {
-      setError(String(e))
+      setError(errorMessage(e))
     }
   }
 
@@ -28,13 +29,29 @@ export default function App() {
       await deleteFile(name)
       refresh()
     } catch (e) {
-      setError(String(e))
+      setError(errorMessage(e))
     }
   }
 
   return (
     <main className="mx-auto max-w-3xl px-4 py-10 text-zinc-900">
-      <h1 className="mb-6 text-lg font-medium">filebox</h1>
+      <header className="mb-6 flex items-baseline justify-between">
+        <h1 className="text-lg font-medium">filebox</h1>
+        <div className="text-sm text-zinc-500">
+          {files !== null && (
+            <span>
+              {files.length} {files.length === 1 ? 'file' : 'files'}
+            </span>
+          )}
+          <button
+            type="button"
+            onClick={refresh}
+            className="ml-3 text-blue-700 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700"
+          >
+            refresh
+          </button>
+        </div>
+      </header>
       {error && <p className="mb-4 text-sm text-red-700">{error}</p>}
       <UploadZone onComplete={refresh} />
       {files === null ? (

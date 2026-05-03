@@ -5,15 +5,20 @@ export type FileInfo = {
   created_at: string
 }
 
+async function bodyError(r: Response, fallback: string): Promise<Error> {
+  const text = (await r.text()).trim()
+  return new Error(text || `${fallback}: ${r.status}`)
+}
+
 export async function listFiles(): Promise<FileInfo[]> {
   const r = await fetch('/files')
-  if (!r.ok) throw new Error(`list failed: ${r.status}`)
+  if (!r.ok) throw await bodyError(r, 'list failed')
   return r.json()
 }
 
 export async function deleteFile(name: string): Promise<void> {
   const r = await fetch(`/files/${encodeURIComponent(name)}`, { method: 'DELETE' })
-  if (!r.ok) throw new Error(`delete failed: ${r.status}`)
+  if (!r.ok) throw await bodyError(r, 'delete failed')
 }
 
 export type UploadProgress = { loaded: number; total: number }
