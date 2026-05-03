@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"html/template"
 	"log"
 	"net/http"
 	"strings"
@@ -13,38 +12,21 @@ import (
 )
 
 type Server struct {
-	st   *store.Store
-	tmpl *template.Template
+	st     *store.Store
+	static http.Handler
 }
 
-func New(st *store.Store) *Server {
-	t := template.Must(template.New("index").Parse(indexHTML))
-	return &Server{st: st, tmpl: t}
+func New(st *store.Store, static http.Handler) *Server {
+	return &Server{st: st, static: static}
 }
 
 func (s *Server) Routes() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("/", s.index)
+	mux.Handle("/", s.static)
 	mux.HandleFunc("/ping", s.ping)
 	mux.HandleFunc("/files", s.filesIndex)
 	mux.HandleFunc("/files/", s.fileByName)
 	return mux
-}
-
-func (s *Server) index(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Path != "/" {
-		http.NotFound(w, r)
-		return
-	}
-	list, err := s.st.List()
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	if err := s.tmpl.Execute(w, list); err != nil {
-		log.Println("tmpl:", err)
-	}
 }
 
 func (s *Server) ping(w http.ResponseWriter, r *http.Request) {
@@ -140,4 +122,3 @@ func (s *Server) fileByName(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
 }
-

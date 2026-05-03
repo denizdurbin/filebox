@@ -5,15 +5,27 @@ le storage est une base custom (pas de sqlite, pour apprendre).
 
 ## build / run
 
+le front (react+ts) est dans `web/`. il est build dans `web/dist/`
+qui est ensuite embarqué dans le binaire go (`go:embed`).
+
+build complet:
+
 ```
-go build ./...
-./filebox -addr :8080 -db filebox.db
+cd web && npm install && npm run build && cd ..
+go run . -addr :8080
 ```
 
-ou directement:
+`web/dist` est commité, donc sur une autre machine sans node:
 
 ```
 go run . -addr :8080
+```
+
+dev avec hot reload (deux terminaux):
+
+```
+go run . -addr :8080
+cd web && npm run dev      # vite sur :5173, proxy /files et /ping
 ```
 
 ## api
